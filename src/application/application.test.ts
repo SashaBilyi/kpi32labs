@@ -1,15 +1,18 @@
-
-import { AppointmentService } from './AppointmentService';
+import { CreateAppointmentSyncHandler, CreateAppointmentAsyncHandler, CreateAppointmentCommand } from './commands/CreateAppointment';
+import { ChangeAppointmentStatusHandler, ChangeAppointmentStatusCommand } from './commands/ChangeAppointmentStatus';
 import { AppointmentFactory } from '../domain/factories/AppointmentFactory';
 import { IAppointmentRepo } from '../domain/repositories/IAppointmentRepo';
+import { INotificationService } from './interfaces/INotificationService';
+import { EventBus } from '../infrastructure/events/EventBus';
 import { Appointment } from '../domain/entities/Appointment';
-import { AppointmentDate } from '../domain/value-objects/AppointmentDate';
 import { Name } from '../domain/value-objects/Name';
+import { AppointmentDate } from '../domain/value-objects/AppointmentDate';
 
-describe('Application Layer Tests (Use Cases)', () => {
+describe('Application Layer Tests (Command Handlers Lab 4)', () => {
   let mockRepo: jest.Mocked<IAppointmentRepo>;
+  let mockNotificationService: jest.Mocked<INotificationService>;
+  let mockEventBus: jest.Mocked<EventBus>;
   let factory: AppointmentFactory;
-  let service: AppointmentService;
 
   beforeEach(() => {
     mockRepo = {
@@ -20,41 +23,65 @@ describe('Application Layer Tests (Use Cases)', () => {
       delete: jest.fn(),
       isTimeTaken: jest.fn().mockResolvedValue(false)
     };
+
+    mockNotificationService = {
+      notifyPatient: jest.fn().mockResolvedValue(undefined)
+    };
     
+    mockEventBus = {
+      subscribe: jest.fn(),
+      publish: jest.fn()
+    } as unknown as jest.Mocked<EventBus>;
+
     factory = new AppointmentFactory(mockRepo);
-    service = new AppointmentService(factory, mockRepo);
   });
 
-  describe('Use Case: Створення запису (Create)', () => {
-    it('повинен оркеструвати створення через фабрику та збереження в репозиторій', async () => {
-      const dto = { patientName: 'Іван', doctorName: 'Петро', date: '2030-01-01T10:00:00Z' };
+  describe('CreateAppointmentSyncHandler', () => {
+    it('повинен успішно створити запис і викликати notifyPatient синхронно', async () => {
+      const handler = new CreateAppointmentSyncHandler(factory, mockRepo, mockNotificationService);
+      const command = new CreateAppointmentCommand('Іван', 'Петро', '2030-01-01T10:00:00Z');
       
-      const result = await service.create(dto);
+      const id = await handler.execute(command);
       
-      expect(result).toBeInstanceOf(Appointment);
-      expect(result.patientName.value).toBe('Іван');
-      expect(mockRepo.isTimeTaken).toHaveBeenCalledTimes(1);
+      expect(typeof id).toBe('string');
       expect(mockRepo.save).toHaveBeenCalledTimes(1);
-      expect(mockRepo.save).toHaveBeenCalledWith(result);
+      // Перевіряємо, що синхронний хендлер напряму смикає сервіс
+      expect(mockNotificationService.notifyPatient).toHaveBeenCalledTimes(1);
     });
   });
 
-  describe('Use Case: Отримання списку (GetAll)', () => {
-    it('повинен викликати метод getAll репозиторію', async () => {
-      const mockList = [
-        new Appointment(
-          '1', 
-          Name.create('Іван', 'patientName'), 
-          Name.create('Петро', 'doctorName'), 
-          AppointmentDate.create('2030-01-01T10:00:00Z')
-        )
-      ];
-      mockRepo.getAll.mockResolvedValue(mockList);
-
-      const result = await service.getAll();
+  describe('CreateAppointmentAsyncHandler', () => {
+    it('повинен успішно створити запис і опублікувати подію в EventBus', async () => {
+      const handler = new CreateAppointmentAsyncHandler(factory, mockRepo, mockEventBus);
+      const command = new CreateAppointmentCommand('Іван', 'Петро', '2030-01-01T10:00:00Z');
       
-      expect(mockRepo.getAll).toHaveBeenCalledTimes(1);
-      expect(result).toBe(mockList);
+      const id = await handler.execute(command);
+      
+      expect(typeof id).toBe('string');
+      expect(mockRepo.save).toHaveBeenCalledTimes(1);
+      // Перевіряємо, що асинхронний хендлер нічого не знає про SMS, а лише кидає подію
+      expect(mockEventBus.publish).toHaveBeenCalledTimes(1);
+      expect(mockEventBus.publish).toHaveBeenCalledWith('AppointmentCreatedEvent', expect.any(Object));
+    });
+  });
+
+  describe('ChangeAppointmentStatusHandler', () => {
+    it('повинен змінити статус і викликати update у репозиторії', async () => {
+      const fakeAppointment = new Appointment(
+        '123', 
+        Name.create('Леся', 'patientName'), 
+        Name.create('Лікар', 'doctorName'), 
+        AppointmentDate.create('2030-05-05T10:00:00Z')
+      );
+      mockRepo.getById.mockResolvedValue(fakeAppointment);
+
+      const handler = new ChangeAppointmentStatusHandler(mockRepo);
+      const command = new ChangeAppointmentStatusCommand('123', 'CONFIRMED');
+      
+      await handler.execute(command);
+      
+      expect(fakeAppointment.getStatus()).toBe('CONFIRMED');
+      expect(mockRepo.update).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -1,100 +1,70 @@
+import fs from 'fs';
+import { SqliteAppointmentRepo } from '../infrastructure/repositories/SqliteAppointmentRepo';
+import { AppointmentFactory } from '../domain/factories/AppointmentFactory';
+import { CreateAppointmentCommand, CreateAppointmentSyncHandler } from '../application/commands/CreateAppointment';
+import { GetAppointmentsQuery, GetAppointmentsHandler } from '../application/queries/GetAppointments';
+import { ConsoleNotificationService } from '../infrastructure/services/ConsoleNotificationService';
 
-import request from 'supertest';
-import app from '../app';
+describe('Integration Tests: SQLite System', () => {
+  let repo: SqliteAppointmentRepo;
+  let factory: AppointmentFactory;
+  let createSyncHandler: CreateAppointmentSyncHandler;
+  let getHandler: GetAppointmentsHandler;
 
-describe('Integration Tests: Appointment API', () => {
-  
-  describe('POST /appointments (Create & Validate)', () => {
+  const DB_PATH = './test-clinic.sqlite';
+
+  beforeAll(async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    if (fs.existsSync(DB_PATH)) {
+      try {
+        fs.unlinkSync(DB_PATH);
+      } catch (e) {}
+    }
+
+    repo = new SqliteAppointmentRepo();
+    await repo.init(DB_PATH); 
+
+    factory = new AppointmentFactory(repo as any);
+    const noteService = new ConsoleNotificationService();
     
-    it('повинен успішно створити запис з валідними даними (201)', async () => {
-      const res = await request(app)
-        .post('/appointments')
-        .send({
-          patientName: 'Іван Франко',
-          doctorName: 'Dr House',
-          date: '2030-05-20T10:00:00Z'
-        });
-      
-      expect(res.status).toBe(201);
-      expect(res.body).toHaveProperty('id');
-      expect(res.body.status).toBe('NEW');
-    });
-
-    it('повинен повернути 400, якщо ім`я пацієнта порожнє', async () => {
-      const res = await request(app)
-        .post('/appointments')
-        .send({
-          patientName: '', 
-          doctorName: 'Dr House',
-          date: '2030-05-20T11:00:00Z'
-        });
-      
-      expect(res.status).toBe(400);
-      expect(res.body.error).toContain("не може бути порожнім");
-    });
-
-    it('повинен повернути 400, якщо ім`я містить цифри', async () => {
-      const res = await request(app)
-        .post('/appointments')
-        .send({
-          patientName: 'Sasha 123',
-          doctorName: 'Dr House',
-          date: '2030-05-20T12:00:00Z'
-        });
-      
-      expect(res.status).toBe(400);
-      expect(res.body.error).toContain("містить недопустимі символи");
-    });
-
-    it('повинен повернути 400 для минулої дати', async () => {
-      const res = await request(app)
-        .post('/appointments')
-        .send({
-          patientName: 'Леся Українка',
-          doctorName: 'Dr House',
-          date: '2020-01-01T10:00:00Z' 
-        });
-      
-      expect(res.status).toBe(400);
-      expect(res.body.error).toContain("на минулу дату");
-    });
+    createSyncHandler = new CreateAppointmentSyncHandler(factory, repo as any, noteService);
+    getHandler = new GetAppointmentsHandler(repo as any);
   });
 
-  describe('PUT /appointments/:id (Update & Status)', () => {
-    
-    it('повинен успішно оновити статус на CONFIRMED', async () => {
-      const createRes = await request(app).post('/appointments').send({
-        patientName: 'Григорій Сковорода',
-        doctorName: 'Dr House',
-        date: '2030-08-24T10:00:00Z'
-      });
-      const id = createRes.body.id;
-
-      const updateRes = await request(app)
-        .put(`/appointments/${id}`)
-        .send({ status: 'CONFIRMED' });
-      
-      expect(updateRes.status).toBe(200);
-
-      const getRes = await request(app).get(`/appointments/${id}`);
-      expect(getRes.body.status).toBe('CONFIRMED');
-    });
-
-    it('повинен повернути 400 для недопустимого статусу', async () => {
-      const createRes = await request(app).post('/appointments').send({
-        patientName: 'Тарас Шевченко',
-        doctorName: 'Dr House',
-        date: '2030-09-01T10:00:00Z'
-      });
-      const id = createRes.body.id;
-
-      const updateRes = await request(app)
-        .put(`/appointments/${id}`)
-        .send({ status: 'FAKE_STATUS' });
-      
-      expect(updateRes.status).toBe(400);
-      expect(updateRes.body.error).toContain("Недопустимий статус");
-    });
+  afterAll(() => {
+    jest.restoreAllMocks();
   });
 
+  it('повинен успішно створювати запис у реальній базі SQLite', async () => {
+    const patientName = 'Олександр';
+    const doctorName = 'Доктор Оксфорд';
+    const date = '2028-10-10T10:00:00Z'; 
+
+    const cmd = new CreateAppointmentCommand(patientName, doctorName, date);
+    const id = await createSyncHandler.execute(cmd);
+
+    expect(id).toBeDefined();
+
+    const query = new GetAppointmentsQuery();
+    const results = await getHandler.execute(query);
+    
+    const saved = results.find((a: any) => a.id === id);
+    expect(saved).toBeDefined();
+    
+    expect(saved!.patientName).toBe(patientName);
+    expect(saved!.doctorName).toBe(doctorName);
+  });
+
+  it('має спрацьовувати валідація на зайнятий час (isTimeTaken)', async () => {
+    const doctor = 'Доктор Ватсон';
+    const time = '2028-11-11T15:00:00Z';
+
+    await createSyncHandler.execute(new CreateAppointmentCommand('Олег', doctor, time));
+
+    const duplicateCmd = new CreateAppointmentCommand('Марія', doctor, time);
+    
+    await expect(createSyncHandler.execute(duplicateCmd)).rejects.toThrow();
+  });
 });

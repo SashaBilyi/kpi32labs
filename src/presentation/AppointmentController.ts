@@ -1,61 +1,81 @@
 import { Request, Response } from 'express';
-import { AppointmentService } from '../application/AppointmentService';
+import { CreateAppointmentCommand, CreateAppointmentSyncHandler, CreateAppointmentAsyncHandler } from '../application/commands/CreateAppointment';
+import { ChangeAppointmentStatusCommand, ChangeAppointmentStatusHandler } from '../application/commands/ChangeAppointmentStatus';
+import { DeleteAppointmentCommand, DeleteAppointmentHandler } from '../application/commands/DeleteAppointment';
+import { GetAppointmentsQuery, GetAppointmentsHandler } from '../application/queries/GetAppointments';
+import { GetAppointmentByIdQuery, GetAppointmentByIdHandler } from '../application/queries/GetAppointmentById';
 
 export class AppointmentController {
-  constructor(private service: AppointmentService) {}
+  constructor(
+    private createSync: CreateAppointmentSyncHandler,
+    private createAsync: CreateAppointmentAsyncHandler,
+    private changeStatus: ChangeAppointmentStatusHandler,
+    private deleteH: DeleteAppointmentHandler,
+    private getAllH: GetAppointmentsHandler,
+    private getByIdH: GetAppointmentByIdHandler
+  ) {}
 
-  private handleError(res: Response, e: any) {
-    if (e.name === 'DomainError') res.status(400).json({ error: e.message });
-    else res.status(500).json({ error: "Internal Server Error" });
-  }
-
-  create = async (req: Request, res: Response): Promise<void> => {
+  createSyncAction = async (req: Request, res: Response): Promise<void> => {
     try {
-      const result = await this.service.create(req.body);
-      res.status(201).json({ id: result.id, status: result.getStatus() });
-    } catch (e) { this.handleError(res, e); }
-  }
+      const cmd = new CreateAppointmentCommand(req.body.patientName, req.body.doctorName, req.body.date);
+      const id = await this.createSync.execute(cmd);
+      res.status(201).json({ id, mode: 'sync' });
+    } catch (error: any) {
+      res.status(400).json({ error: error.message });
+    }
+  };
 
-  getAll = async (req: Request, res: Response): Promise<void> => {
+  createAsyncAction = async (req: Request, res: Response): Promise<void> => {
     try {
-      const list = await this.service.getAll();
-      res.status(200).json(list.map(a => ({ 
-        id: a.id, 
-        patient: a.patientName.value, 
-        doctor: a.doctorName.value,
-        date: a.getDate(),
-        status: a.getStatus()
-      })));
-    } catch (e) { this.handleError(res, e); }
-  }
+      const cmd = new CreateAppointmentCommand(req.body.patientName, req.body.doctorName, req.body.date);
+      const id = await this.createAsync.execute(cmd);
+      res.status(201).json({ id, mode: 'async' });
+    } catch (error: any) {
+      res.status(400).json({ error: error.message });
+    }
+  };
 
-  getById = async (req: Request, res: Response): Promise<void> => {
+  changeStatusAction = async (req: Request, res: Response): Promise<void> => {
     try {
-      const result = await this.service.getById(req.params.id);
-      if (!result) { res.status(404).json({ error: "Not Found" }); return; }
-      res.status(200).json({ 
-        id: result.id, 
-        patient: result.patientName.value, 
-        doctor: result.doctorName.value,
-        date: result.getDate(),
-        status: result.getStatus()
-      });
-    } catch (e) { this.handleError(res, e); }
-  }
+      const cmd = new ChangeAppointmentStatusCommand(req.params.id, req.body.status);
+      await this.changeStatus.execute(cmd);
+      res.status(200).json({ message: "Оновлено" });
+    } catch (error: any) {
+      res.status(400).json({ error: error.message });
+    }
+  };
 
-  update = async (req: Request, res: Response): Promise<void> => {
+  deleteAction = async (req: Request, res: Response): Promise<void> => {
     try {
-      const result = await this.service.update(req.params.id, req.body);
-      if (!result) { res.status(404).json({ error: "Not Found" }); return; }
-      res.status(200).json({ id: result.id, message: "Updated successfully" });
-    } catch (e) { this.handleError(res, e); }
-  }
+      const cmd = new DeleteAppointmentCommand(req.params.id);
+      await this.deleteH.execute(cmd);
+      res.status(200).json({ message: "Видалено" });
+    } catch (error: any) {
+      res.status(404).json({ error: error.message });
+    }
+  };
 
-  delete = async (req: Request, res: Response): Promise<void> => {
+  getAllAction = async (req: Request, res: Response): Promise<void> => {
     try {
-      const success = await this.service.delete(req.params.id);
-      if (!success) { res.status(404).json({ error: "Not Found" }); return; }
-      res.status(200).json({ message: "Deleted successfully" });
-    } catch (e) { this.handleError(res, e); }
-  }
+      const query = new GetAppointmentsQuery();
+      const result = await this.getAllH.execute(query);
+      res.status(200).json(result);
+    } catch (error: any) {
+      res.status(500).json({ error: "Внутрішня помилка сервера" });
+    }
+  };
+
+  getByIdAction = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const query = new GetAppointmentByIdQuery(req.params.id);
+      const result = await this.getByIdH.execute(query);
+      if (result) {
+        res.status(200).json(result);
+      } else {
+        res.status(404).json({ error: "Запис не знайдено" });
+      }
+    } catch (error: any) {
+      res.status(400).json({ error: error.message });
+    }
+  };
 }
